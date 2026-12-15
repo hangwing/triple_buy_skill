@@ -83,18 +83,19 @@ def _fmt_row(r):
 def mode_screen(args):
     stocks = dc.get_all_stocks()
     if args.exclude_st:
-        stocks = stocks[~stocks['名称'].str.startswith(('ST', '*ST'))]
+        stocks = [s for s in stocks
+                  if not s['名称'].startswith(('ST', '*ST'))]
     if args.industry:
-        stocks = stocks[stocks['行业'] == args.industry]
-    stocks = stocks.head(args.max)
+        stocks = [s for s in stocks if s['行业'] == args.industry]
+    stocks = stocks[:args.max]
     ind_cache = {}
     results, seen = [], set()
-    for _, row in stocks.iterrows():
-        code = str(row['代码']).zfill(6)
+    for s in stocks:
+        code = str(s['代码']).zfill(6)
         if code in seen:
             continue
         seen.add(code)
-        ind = row['行业']
+        ind = s['行业']
         if ind not in ind_cache:
             try:
                 ind_cache[ind] = dc.get_industry_hist(ind, args.days)
@@ -108,9 +109,9 @@ def mode_screen(args):
             continue
         if len(bars) < 60:
             continue
-        if ind_cache[ind] is None:
+        if not ind_cache[ind]:   # None（接口失败）或 []（行业名无效）
             continue
-        r = eval_stock(code, row['名称'], ind, bars, ind_cache[ind])
+        r = eval_stock(code, s['名称'], ind, bars, ind_cache[ind])
         if r:
             results.append(r)
         time.sleep(0.15)  # 数据源限速保护
@@ -135,9 +136,9 @@ def mode_screen(args):
 
 def mode_query(args):
     stocks = dc.get_all_stocks()
-    hit = stocks[stocks['代码'].astype(str).str.zfill(6) == args.code]
-    name = hit['名称'].iloc[0] if len(hit) else args.code
-    ind = hit['行业'].iloc[0] if len(hit) else '未知'
+    hit = [s for s in stocks if str(s['代码']).zfill(6) == args.code]
+    name = hit[0]['名称'] if hit else args.code
+    ind = hit[0]['行业'] if hit else '未知'
     try:
         bars = dc.get_stock_hist(args.code, args.days)
     except Exception as e:
@@ -175,8 +176,8 @@ def mode_query(args):
 
 def mode_industry(args):
     stocks = dc.get_all_stocks()
-    hit = stocks[stocks['行业'] == args.industry]
-    if not len(hit):
+    hit = [s for s in stocks if s['行业'] == args.industry]
+    if not hit:
         print(f"未找到行业：{args.industry}")
         return
     print(f"行业 {args.industry} 共 {len(hit)} 只，开始扫描…")
