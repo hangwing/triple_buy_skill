@@ -86,8 +86,8 @@ def _parse_klines(klines):
 
 
 def _market_of(code):
-    """1=上交所, 0=深交所/北交所。"""
-    return '1' if code.startswith('6') else '0'
+    """1=上交所(6/5/9开头), 0=深交所/北交所(0/3/8开头)。"""
+    return '1' if code[0] in '695' else '0'
 
 
 def _diff_list(data):
@@ -98,17 +98,39 @@ def _diff_list(data):
 
 
 def get_all_stocks(max_age_hours=6):
-    """全市场个股快照 → list[dict(代码/名称/行业)]。"""
+    """全市场个股快照 → list[dict(代码/名称/行业)]（分页拉全量）。"""
     path = _cache_path('spot')
     if os.path.exists(path) and time.time() - os.path.getmtime(path) < max_age_hours * 3600:
         with open(path, encoding='utf-8') as f:
             return list(csv.DictReader(f))
-    url = ('http://push2.eastmoney.com/api/qt/clist/get?pn=1&pz=6000&po=1&np=1'
-           '&fltt=2&invt=2&fid=f3&fs=m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048'
-           '&fields=f12,f14,f100')
-    diff = _diff_list(_get_json(url)['data'])
-    rows = [{'代码': d.get('f12', ''), '名称': d.get('f14', ''),
-             '行业': d.get('f100', '')} for d in diff if d.get('f12')]
+    fs = ('m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048')
+    rows, pn = [], 1
+    while True:
+        url = ('http://push2.eastmoney.com/api/qt/clist/get'
+               f'?pn={pn}&pz=100&po=1&np=1&fltt=2&invt=2&fid=f3&fs={fs}'
+               '&fields=f12,f14,f100')
+        data = _get_json(url)['data'] or {}
+        diff = _diff_list(data)
+        if not diff:
+            break
+        page = []
+        for d in diff:
+            code = str(d.get('f12', '')).strip()
+            if len(code) == 6 and code.isdigit():
+                page.append({'代码': code, '名称': str(d.get('f14', '')).strip(),
+                             '行业': str(d.get('f100', '')).strip()})
+        # 数据合法性校验：整页无有效代码 → 接口异常格式，放弃（不写缓存）
+        if not page:
+            raise ValueError(f'快照接口第{pn}页返回异常格式（total='
+                             f'{data.get("total")}），已放弃')
+        rows.extend(page)
+        total = int(data.get('total') or 0)
+        if pn * 100 >= total:
+            break
+        pn += 1
+        time.sleep(0.1)
+    if len(rows) < 1000:
+        raise ValueError(f'快照只取到 {len(rows)} 只（预期约5900），数据源异常')
     _write_cache(path, ['代码', '名称', '行业'], rows)
     return rows
 
@@ -122,7 +144,10 @@ def get_stock_hist(code, days=150):
     url = ('http://push2his.eastmoney.com/api/qt/stock/kline/get?secid='
            f'{_market_of(code)}.{code}&klt=101&fqt=1&beg={start}&end={end}'
            '&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58')
-    bars = _parse_klines(_get_json(url)['data']['klines'])
+    bars = _parse_klines((_get_json(url)['data'] or {}).get('klines') or [])
+    if not bars:
+        raise ValueError(f'K线接口无数据（secid={_market_of(code)}.{code}，'
+                         f'可能已退市/代码无效）')
     _write_cache(path, ['date', 'open', 'close', 'high', 'low', 'volume', 'amount'],
                  [[b['date'], b['open'], b['close'], b['high'], b['low'],
                    b['volume'], b['amount']] for b in bars])
@@ -159,7 +184,9 @@ def get_industry_hist(industry, days=150):
     url = ('http://push2his.eastmoney.com/api/qt/stock/kline/get?secid=90.' + bk
            + f'&klt=101&fqt=1&beg={start}&end={end}'
            '&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58')
-    bars = _parse_klines(_get_json(url)['data']['klines'])
+    bars = _parse_klines((_get_json(url)['data'] or {}).get('klines') or [])
+    if not bars:
+        raise ValueError(f'行业K线接口无数据（板块 {bk}）')
     _write_cache(path, ['date', 'open', 'close', 'high', 'low', 'volume', 'amount'],
                  [[b['date'], b['open'], b['close'], b['high'], b['low'],
                    b['volume'], b['amount']] for b in bars])
@@ -167,14 +194,28 @@ def get_industry_hist(industry, days=150):
 
 
 def get_industry_cons(industry):
-    """行业内成分股代码列表。"""
+    """行业内成分股代码列表（分页拉全量）。"""
     bk = _board_code(industry)
     if not bk:
         return []
-    url = ('http://push2.eastmoney.com/api/qt/clist/get?pn=1&pz=500&po=1&np=1'
-           '&fltt=2&invt=2&fid=f3&fs=b:' + bk + '&fields=f12,f14')
-    diff = _diff_list(_get_json(url)['data'])
-    return [str(d['f12']).zfill(6) for d in diff if d.get('f12')]
+    fs = 'b:' + bk
+    codes, pn = [], 1
+    while True:
+        url = ('http://push2.eastmoney.com/api/qt/clist/get'
+               f'?pn={pn}&pz=100&po=1&np=1&fltt=2&invt=2&fid=f3&fs={fs}'
+               '&fields=f12,f14')
+        data = _get_json(url)['data'] or {}
+        diff = _diff_list(data)
+        if not diff:
+            break
+        codes.extend(str(d['f12']).zfill(6) for d in diff
+                     if d.get('f12') and len(str(d['f12']).strip()) == 6)
+        total = int(data.get('total') or 0)
+        if pn * 100 >= total:
+            break
+        pn += 1
+        time.sleep(0.1)
+    return codes
 
 
 def breadth_up_ratio(industry, cons_codes=None):
