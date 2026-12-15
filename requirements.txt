@@ -1,2 +1,2 @@
-akshare>=1.12
-pandas>=1.5
+# 纯标准库实现（urllib/csv/json），无需安装任何第三方包。
+# akshare 曾作为数据源，因 mini-racer(V8) 在 iOS 无预编译 wheel 已被移除。
