@@ -25,18 +25,32 @@ os.makedirs(CACHE_DIR, exist_ok=True)
 _UA = {'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)',
        'Referer': 'https://quote.eastmoney.com/'}
 
+# 东财 push2 / push2his 镜像主机链：按序尝试（https 优先，延迟行情兜底）
+_PUSH2_HOSTS = ['https://push2.eastmoney.com', 'https://82.push2.eastmoney.com',
+                'http://push2.eastmoney.com', 'http://82.push2.eastmoney.com',
+                'https://push2delay.eastmoney.com']
+_PUSH2HIS_HOSTS = ['https://push2his.eastmoney.com', 'https://82.push2his.eastmoney.com',
+                   'http://push2his.eastmoney.com', 'http://82.push2his.eastmoney.com']
 
-def _get_json(url, retries=3):
+
+def _get_json(path, hosts, retries=3):
+    """path 为 '/api/...?query'，hosts 为镜像主机列表，按序尝试。
+
+    单台主机被东财掐连接时自动切换镜像；全部失败则退避后重试。
+    """
     last = None
     for i in range(retries):
-        try:
-            req = urllib.request.Request(url, headers=_UA)
-            with urllib.request.urlopen(req, timeout=15) as r:
-                return json.loads(r.read().decode('utf-8'))
-        except Exception as e:
-            last = e
-            time.sleep(1 + i)
-    raise last
+        for base in hosts:
+            try:
+                req = urllib.request.Request(base + path, headers=_UA)
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    return json.loads(r.read().decode('utf-8'))
+            except Exception as e:
+                last = e
+        time.sleep(2 + i * 3)   # 本轮全部主机失败，退避后重试
+    raise ConnectionError(
+        f'东财接口全部镜像均连接失败（{last}）。常见原因：IP 被临时限流'
+        f'（等 5~40 分钟再试）、蜂窝网络被东财拦截（换 WiFi 试）、接口临时故障。')
 
 
 def _cache_path(key):
@@ -106,10 +120,10 @@ def get_all_stocks(max_age_hours=6):
     fs = ('m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048')
     rows, pn = [], 1
     while True:
-        url = ('http://push2.eastmoney.com/api/qt/clist/get'
+        api = ('/api/qt/clist/get'
                f'?pn={pn}&pz=100&po=1&np=1&fltt=2&invt=2&fid=f3&fs={fs}'
                '&fields=f12,f14,f100')
-        data = _get_json(url)['data'] or {}
+        data = _get_json(api, _PUSH2_HOSTS)['data'] or {}
         diff = _diff_list(data)
         if not diff:
             break
@@ -141,10 +155,11 @@ def get_stock_hist(code, days=150):
     if _cache_valid(path, int(days * 0.8)):
         return _read_bars_cache(path)
     start, end = _window(days)
-    url = ('http://push2his.eastmoney.com/api/qt/stock/kline/get?secid='
+    api = ('/api/qt/stock/kline/get?secid='
            f'{_market_of(code)}.{code}&klt=101&fqt=1&beg={start}&end={end}'
            '&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58')
-    bars = _parse_klines((_get_json(url)['data'] or {}).get('klines') or [])
+    bars = _parse_klines((_get_json(api, _PUSH2HIS_HOSTS)['data'] or {})
+                         .get('klines') or [])
     if not bars:
         raise ValueError(f'K线接口无数据（secid={_market_of(code)}.{code}，'
                          f'可能已退市/代码无效）')
@@ -164,9 +179,9 @@ def _board_code(industry):
                 boards[row['板块名称']] = row['板块编码']
     if industry in boards:
         return boards[industry]
-    url = ('http://push2.eastmoney.com/api/qt/clist/get?pn=1&pz=500&po=1&np=1'
-           '&fltt=2&invt=2&fid=f3&fs=m:90+t:2&fields=f12,f14')
-    diff = _diff_list(_get_json(url)['data'])
+    api = ('/api/qt/clist/get?pn=1&pz=500&po=1&np=1&fltt=2&invt=2'
+           '&fid=f3&fs=m:90+t:2&fields=f12,f14')
+    diff = _diff_list(_get_json(api, _PUSH2_HOSTS)['data'])
     rows = [(d.get('f14', ''), d.get('f12', '')) for d in diff if d.get('f12')]
     _write_cache(path, ['板块名称', '板块编码'], rows)
     return dict(rows).get(industry)
@@ -181,10 +196,11 @@ def get_industry_hist(industry, days=150):
     if _cache_valid(path, int(days * 0.8)):
         return _read_bars_cache(path)
     start, end = _window(days)
-    url = ('http://push2his.eastmoney.com/api/qt/stock/kline/get?secid=90.' + bk
+    api = ('/api/qt/stock/kline/get?secid=90.' + bk
            + f'&klt=101&fqt=1&beg={start}&end={end}'
            '&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58')
-    bars = _parse_klines((_get_json(url)['data'] or {}).get('klines') or [])
+    bars = _parse_klines((_get_json(api, _PUSH2HIS_HOSTS)['data'] or {})
+                         .get('klines') or [])
     if not bars:
         raise ValueError(f'行业K线接口无数据（板块 {bk}）')
     _write_cache(path, ['date', 'open', 'close', 'high', 'low', 'volume', 'amount'],
@@ -201,10 +217,10 @@ def get_industry_cons(industry):
     fs = 'b:' + bk
     codes, pn = [], 1
     while True:
-        url = ('http://push2.eastmoney.com/api/qt/clist/get'
-               f'?pn={pn}&pz=100&po=1&np=1&fltt=2&invt=2&fid=f3&fs={fs}'
-               '&fields=f12,f14')
-        data = _get_json(url)['data'] or {}
+        path = ('/api/qt/clist/get'
+                f'?pn={pn}&pz=100&po=1&np=1&fltt=2&invt=2&fid=f3&fs={fs}'
+                '&fields=f12,f14')
+        data = _get_json(path, _PUSH2_HOSTS)['data'] or {}
         diff = _diff_list(data)
         if not diff:
             break
