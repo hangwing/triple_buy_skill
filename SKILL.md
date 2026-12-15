@@ -27,7 +27,7 @@ description: 强势三买观察池查询。当用户提到"三买"、"三买观�
 ## 用法
 
 ```bash
-pip install -r requirements.txt          # akshare + pandas
+# 零依赖：Python 3.8+ 直接跑，无需 pip install
 
 python screen.py screen --max 20                    # 扫描前20只（试跑）
 python screen.py screen --industry 软件开发          # 指定行业扫描
@@ -45,13 +45,14 @@ python screen.py industry --industry 汽车零部件      # 行业内全部扫�
 | chan_tool.py | K线包含→分型→笔→中枢→三买判定（纯逻辑） |
 | chip_dist.py | 筹码分布近似 + 近5日放量滞涨信号（纯逻辑） |
 | industry_pos.py | 行业位置三态判定（纯逻辑） |
-| data_client.py | akshare 数据封装 + CSV 缓存 |
+| data_client.py | 直连东财 JSON 接口（纯标准库）+ CSV 缓存 |
 | screen.py | CLI 入口：screen / query / industry 三种模式 |
 | cache/ | 数据缓存目录（自动生成） |
 
 ## 注意
 
-- akshare 逐只拉取约 1~2 秒/只，全市场扫描约 1~2 小时；建议按 `--industry`
-  分批或先用 `--max` 试跑。缓存命中后二次扫描显著加速。
+- 数据层直连东财公开接口，逐只约 0.5~1 秒，全市场扫描约 1~2 小时；建议按
+  `--industry` 分批或先用 `--max` 试跑。缓存命中后二次扫描显著加速。
+- 纯标准库实现（urllib/csv/json），Python 3.8+ 零安装直接跑，无需 pip。
 - 笔划分采用简化版分型交替算法（合并后间隔≥3根K线），与专业缠论软件在
   极端行情下可能有细微差异。
