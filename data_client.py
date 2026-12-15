@@ -115,7 +115,7 @@ def get_all_stocks(max_age_hours=6):
 
 def get_stock_hist(code, days=150):
     """个股日K线（前复权）→ bars。"""
-    path = _cache_path(f'sock_{code}_{days}')
+    path = _cache_path(f'stock_{code}_{days}')
     if _cache_valid(path, int(days * 0.8)):
         return _read_bars_cache(path)
     start, end = _window(days)
